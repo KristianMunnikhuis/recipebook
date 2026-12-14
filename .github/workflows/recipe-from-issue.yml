@@ -1,0 +1,62 @@
+name: Recipe agent
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  models: read
+
+concurrency:
+  group: recipe-${{ github.event.issue.number }}
+
+jobs:
+  agent:
+    # Only runs for people listed in the RECIPE_EDITORS repo variable, on open recipe issues
+    if: >
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      contains(fromJSON(vars.RECIPE_EDITORS), github.event.sender.login) &&
+      (contains(github.event.issue.labels.*.name, 'new-recipe') ||
+       contains(github.event.issue.labels.*.name, 'change-recipe'))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install pillow
+
+      - id: agent
+        run: python3 ai/make_recipe.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Open pull request
+        if: steps.agent.outputs.action == 'pr'
+        env:
+          TITLE: ${{ steps.agent.outputs.title }}
+        run: |
+          git config user.name "recipe-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "recipe/issue-$NUMBER"
+          git add -A
+          git commit -m "$TITLE (from #$NUMBER)"
+          git push -f origin "recipe/issue-$NUMBER"
+          gh pr create --head "recipe/issue-$NUMBER" --title "$TITLE" \
+            --body "From #$NUMBER. Photos in photos/issue-$NUMBER/. Closes #$NUMBER" || true
+          gh issue comment "$NUMBER" --body "Sent to K. It shows up in the book once K approves it."
+
+      - name: Report failure
+        if: failure()
+        run: gh issue comment "$NUMBER" --body "Something went wrong on my end. K will take a look."

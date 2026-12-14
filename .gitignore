@@ -1,0 +1,5 @@
+index.html
+.DS_Store
+recipes/.deleted/
+__pycache__/
+*.zip
