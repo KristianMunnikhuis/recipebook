@@ -38,4 +38,3 @@ image source: https://commons.wikimedia.org/wiki/File:Arroz-con-Pollo.jpg
 ## Notes
 - No set cook time — check until rice is done.
 - Liquid amount is a starting point; confirm next time and update.
-- To discuss: seasoning ideas and serving pairings.
