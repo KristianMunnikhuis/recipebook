@@ -16,7 +16,8 @@ const RULES = `How to add a recipe to the family recipe book:
 2. Show the person the full recipe in plain words, and ask about anything unclear (handwriting, missing amounts, oven temperature, which category).
 3. Only call save_recipe after they say it's right.
 4. Write the file exactly in the format below. No calories line. No filler or explanatory copy.
-5. Before saving a new recipe, call list_recipes so you don't overwrite one by accident. To change a recipe, read_recipe first and change only what was asked.`;
+5. Before saving a new recipe, call list_recipes so you don't overwrite one by accident. To change a recipe, read_recipe first and change only what was asked.
+6. When you show the draft, ask once who is adding it (optional). If they give a name, add an "added by: Name" line in the header. If they skip it, leave the line out.`;
 
 const TOOLS = [
   {

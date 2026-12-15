@@ -415,6 +415,8 @@ function renderEditor(slug) {
       <label class="field">Categories</label>
       <div class="checks">${checks}</div>
       <input type="text" id="e-newcat" placeholder="New category (separate several with commas)">
+      <label class="field">Added by <small>— optional</small></label>
+      <input type="text" id="e-by" placeholder="Your name">
       <label class="field">Details <small>— one per line, e.g. servings: 4</small></label>
       <textarea id="e-details" rows="5"></textarea>
       <label class="field">Recipe <small>— ## section, ### subgroup, - ingredient, 1. step</small></label>
@@ -427,7 +429,11 @@ function renderEditor(slug) {
       <p class="msg" id="e-msg"></p>
     </div>`;
   $("e-title").value = r ? r.title : "";
-  $("e-details").value = r ? r.details : NEW_DETAILS;
+  const BY = /^added by\s*:\s*/i;
+  let myName = ""; try { myName = localStorage.getItem("recipebook-name") || ""; } catch (e) {}
+  const byLine = r ? r.details.split("\n").find(l => BY.test(l)) : null;
+  $("e-by").value = byLine ? byLine.replace(BY, "") : (r ? "" : myName);
+  $("e-details").value = r ? r.details.split("\n").filter(l => !BY.test(l)).join("\n") : NEW_DETAILS;
   $("e-body").value = r ? r.body : NEW_BODY;
   $("e-back").onclick = $("e-cancel").onclick = leave;
   if (!r) $("e-title").focus();
@@ -435,8 +441,11 @@ function renderEditor(slug) {
   $("e-save").onclick = async () => {
     const cats = [...document.querySelectorAll(".checks input:checked")].map(i => i.value)
       .concat($("e-newcat").value.split(",").map(s => s.trim()).filter(Boolean));
+    const by = $("e-by").value.trim();
+    if (by) try { localStorage.setItem("recipebook-name", by); } catch (e) {}
+    const details = $("e-details").value.split("\n").filter(l => !BY.test(l)).join("\n") + (by ? `\nadded by: ${by}` : "");
     const out = await api("/api/save", { slug: r ? r.slug : null, title: $("e-title").value,
-      categories: cats, details: $("e-details").value, body: $("e-body").value });
+      categories: cats, details, body: $("e-body").value });
     if (out) location.hash = out.slug;
   };
   if (r) $("e-del").onclick = async () => {
@@ -480,21 +489,22 @@ function toRecipe(slug, p) {
     html: mdToHtml(body), search: (title + " " + cats.join(" ") + " " + body).toLowerCase(), edited: Date.now() / 1000 };
 }
 
+let PASSWORD = "";   // asked once, then remembered (this page + this browser)
 async function api(url, payload) {
   const PW = "recipebook-password";
   try {
     const headers = { "Content-Type": "application/json" };
     if (API) {
-      let pw = ""; try { pw = localStorage.getItem(PW) || ""; } catch (e) {}
+      let pw = PASSWORD; try { pw = pw || localStorage.getItem(PW) || ""; } catch (e) {}
       pw = pw || prompt("Recipe book password") || "";
       if (!pw) return null;
       headers["X-Edit-Key"] = pw;
     }
     const resp = await fetch(API + url, { method: "POST", headers, body: JSON.stringify(payload) });
     const out = await resp.json();
-    if (resp.status === 401) { try { localStorage.removeItem(PW); } catch (e) {} throw new Error("wrong password"); }
+    if (resp.status === 401) { PASSWORD = ""; try { localStorage.removeItem(PW); } catch (e) {} throw new Error("wrong password"); }
     if (!resp.ok) throw new Error(out.error || resp.status);
-    if (API) try { localStorage.setItem(PW, headers["X-Edit-Key"]); } catch (e) {}
+    if (API) { PASSWORD = headers["X-Edit-Key"]; try { localStorage.setItem(PW, PASSWORD); } catch (e) {} }
 
     if (out.recipes) R = out.recipes;                                        // local app sends the full list back
     else if (url === "/api/delete") R = R.filter(x => x.slug !== payload.slug);
