@@ -36,4 +36,4 @@ keeps: a long time in any closed container
 7. Let cool flat on the tray, then break up and store.
 
 ## Notes
-- Keep it flat on the tray for clusters.
+- Keep it flat on the tray for clusters..
