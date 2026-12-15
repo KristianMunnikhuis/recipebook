@@ -1,7 +1,7 @@
 ---
 title: Turkey a la Bert
 categories: [Dinners]
-added by: Bert Munnikhuis
+added by: Bert
 ---
 
 ## Ingredients
