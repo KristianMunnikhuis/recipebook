@@ -1,12 +1,14 @@
 // Recipe book connector for Claude: a tiny remote MCP server on Cloudflare Workers.
 // Lets Claude read the style rules, read recipes, and save a recipe to GitHub.
-// Secrets (set in Cloudflare, not here): GITHUB_TOKEN, SECRET_PATH.
+// Also saves/deletes recipes edited on the website (/api/save, /api/delete), with a password.
+// Secrets (set in Cloudflare, not here): GITHUB_TOKEN, SECRET_PATH, EDIT_PASSWORD.
 
 // ---- settings ----
 const REPO = "KristianMunnikhuis/recipebook";
 const BRANCH = "main";
 const EXAMPLE = "recipes/yogurt-mayo-sauce.md";
 const SITE = "https://kristianmunnikhuis.github.io/recipebook/";
+const NO_CATEGORY = "Uncategorized";
 // ------------------
 
 const RULES = `How to add a recipe to the family recipe book:
@@ -69,6 +71,14 @@ async function readFile(env, path) {
   return f ? { text: fromB64(f.content), sha: f.sha } : null;
 }
 
+async function putFile(env, path, text, message) {
+  const existing = await readFile(env, path);
+  await github(env, `contents/${path}`, {
+    method: "PUT",
+    body: JSON.stringify({ message, content: toB64(text), branch: BRANCH, ...(existing ? { sha: existing.sha } : {}) }),
+  });
+}
+
 async function callTool(name, args, env) {
   if (name === "get_recipe_rules") {
     const context = await readFile(env, "ai/CONTEXT.md");
@@ -95,26 +105,69 @@ async function callTool(name, args, env) {
     const md = String(args.markdown || "").trim() + "\n";
     if (!md.startsWith("---") || !/^title:\s*\S/m.test(md)) throw new Error("markdown must start with --- and have a title: line");
     if (md.length > 20000) throw new Error("Recipe is too long");
-    const existing = await readFile(env, `recipes/${file}`);
     const title = md.match(/^title:\s*(.+)$/m)[1].trim();
-    await github(env, `contents/recipes/${file}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        message: `${existing ? "Update" : "Add"} ${title} (via Claude)`,
-        content: toB64(md),
-        branch: BRANCH,
-        ...(existing ? { sha: existing.sha } : {}),
-      }),
-    });
+    await putFile(env, `recipes/${file}`, md, `Save ${title} (via Claude)`);
     return `Saved ${title}. It will be on ${SITE} in about a minute.`;
   }
 
   throw new Error(`Unknown tool ${name}`);
 }
 
+// Website edits: same file format as write_recipe() in app.py
+async function siteApi(path, p, env) {
+  let slug = String(p.slug || "");
+  if (slug && !/^[a-z0-9-]+$/.test(slug)) throw new Error("unknown recipe");
+  if (slug && !(await readFile(env, `recipes/${slug}.md`))) throw new Error("unknown recipe");
+
+  if (path === "/api/delete") {
+    if (!slug) throw new Error("unknown recipe");
+    const f = await readFile(env, `recipes/${slug}.md`);
+    await github(env, `contents/recipes/${slug}.md`, {
+      method: "DELETE",
+      body: JSON.stringify({ message: `Delete ${slug} (from website)`, sha: f.sha, branch: BRANCH }),
+    });
+    return { slug: "" };
+  }
+
+  if (path === "/api/save") {
+    const title = String(p.title || "").split(/\s+/).filter(Boolean).join(" ") || "Untitled Recipe";
+    const cats = [];
+    for (const c of p.categories || []) {
+      const clean = String(c).replace(/[\[\],]/g, " ").split(/\s+/).filter(Boolean).join(" ");
+      if (clean && clean !== NO_CATEGORY && !cats.includes(clean)) cats.push(clean);
+    }
+    if (!slug) {
+      const base = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "recipe";
+      slug = base;
+      for (let n = 2; await readFile(env, `recipes/${slug}.md`); n++) slug = `${base}-${n}`;
+    }
+    const lines = ["---", `title: ${title}`];
+    if (cats.length) lines.push(`categories: [${cats.join(", ")}]`);
+    lines.push(...String(p.details || "").split("\n").map((l) => l.trim()).filter(Boolean));
+    lines.push("---", "", String(p.body || "").trim(), "");
+    await putFile(env, `recipes/${slug}.md`, lines.join("\n"), `Save ${title} (from website)`);
+    return { slug };
+  }
+
+  throw new Error("not found");
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/api/")) {
+      const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, X-Edit-Key", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+      const send = (code, body) => new Response(JSON.stringify(body), { status: code, headers: { ...cors, "Content-Type": "application/json" } });
+      if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+      if (!env.EDIT_PASSWORD || request.headers.get("X-Edit-Key") !== env.EDIT_PASSWORD) return send(401, { error: "wrong password" });
+      try {
+        return send(200, await siteApi(url.pathname, await request.json(), env));
+      } catch (e) {
+        return send(400, { error: String(e.message || e) });
+      }
+    }
+
     if (url.pathname !== `/${env.SECRET_PATH}`) return new Response("Not found", { status: 404 });
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
 

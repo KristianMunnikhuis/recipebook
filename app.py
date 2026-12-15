@@ -27,6 +27,7 @@ HIDE_FIELDS = ["tags", "image", "image credit", "image source"]                 
 NO_CATEGORY = "Uncategorized"
 NEW_DETAILS = "servings: \ntime: "
 NEW_BODY = "## Ingredients\n- \n\n## Steps\n1. \n\n## Notes\n- "
+API_URL = "https://recipe-book.kmunnik.workers.dev"   # website edits are saved through this (empty = website is read-only)
 # ------------------------------------------
 
 
@@ -134,7 +135,9 @@ def render_page(editable):
     return (PAGE.replace("__TITLE__", html.escape(PAGE_TITLE))
                 .replace("__FONT__", FONT_SIZE)
                 .replace("__ACCENT__", ACCENT)
-                .replace("__EDIT__", "true" if editable else "false")
+                .replace("__EDIT__", "true" if editable or API_URL else "false")
+                .replace("__API__", json.dumps("" if editable else API_URL))
+                .replace("__HIDE__", json.dumps(HIDE_FIELDS))
                 .replace("__NOCAT__", json.dumps(NO_CATEGORY))
                 .replace("__NEWDETAILS__", json.dumps(NEW_DETAILS))
                 .replace("__NEWBODY__", json.dumps(NEW_BODY))
@@ -285,6 +288,12 @@ PAGE = r"""<!DOCTYPE html>
   .actions { display: flex; gap: 10px; margin-top: 28px; }
   .actions .btn { font-size: .85em; padding: 9px 18px; }
   .msg { color: #b3261e; font-size: .85em; }
+  .menu { position: relative; margin-left: auto; }
+  .menu .btn { font-size: 1em; padding: 2px 12px; }
+  .dropdown { position: absolute; right: 0; top: calc(100% + 6px); min-width: 150px; padding: 6px; z-index: 5;
+              background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.08); }
+  .dropdown button { display: block; width: 100%; text-align: left; padding: 8px 12px; border-radius: 6px; font-size: .85em; }
+  .dropdown button:hover { background: var(--bg); }
 
   /* ---- phone ---- */
   @media (max-width: 760px) {
@@ -324,6 +333,7 @@ PAGE = r"""<!DOCTYPE html>
 <script>
 let R = __DATA__;
 const EDIT = __EDIT__, NOCAT = __NOCAT__, NEW_DETAILS = __NEWDETAILS__, NEW_BODY = __NEWBODY__;
+const API = __API__, HIDE = __HIDE__;   // API: where the website saves edits ("" = this local app)
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const KEY = "recipebook";
@@ -377,13 +387,17 @@ function renderRecipe(slug) {
   const meta = r.meta.map(([k, v]) => `<div><span>${esc(k)}</span>${esc(v)}</div>`).join("");
   $("view").innerHTML = `
     <div class="topbar"><button class="back" onclick="location.hash=''">‹ All recipes</button>
-      ${EDIT ? `<button class="btn" onclick="location.hash='edit/${r.slug}'">Edit</button>` : ""}</div>
+      ${EDIT ? `<div class="menu"><button class="btn" id="morebtn" aria-label="More">⋯</button>
+        <div class="dropdown" id="dropdown" hidden>
+          <button onclick="location.hash='edit/${r.slug}'">Edit</button>
+        </div></div>` : ""}</div>
     <h1>${esc(r.title)}</h1>
     ${r.image ? `<figure class="photo"><img src="${esc(r.image)}" alt="${esc(r.title)}">
       ${r.imageCredit ? `<figcaption>${r.imageSource ? `<a href="${esc(r.imageSource)}" target="_blank">${esc(r.imageCredit)}</a>` : esc(r.imageCredit)}</figcaption>` : ""}</figure>` : ""}
     ${meta ? `<div class="meta">${meta}</div>` : ""}
     ${r.html}`;
   $("view").querySelectorAll("li").forEach(li => li.onclick = () => li.classList.toggle("done"));
+  if (EDIT) $("morebtn").onclick = () => $("dropdown").toggleAttribute("hidden");
 }
 
 function renderEditor(slug) {
@@ -426,20 +440,69 @@ function renderEditor(slug) {
     if (out) location.hash = out.slug;
   };
   if (r) $("e-del").onclick = async () => {
-    if (!confirm(`Delete "${r.title}"? (It's moved to recipes/.deleted, not erased.)`)) return;
+    const note = API ? "(It can be recovered from GitHub history.)" : "(It's moved to recipes/.deleted, not erased.)";
+    if (!confirm(`Delete "${r.title}"? ${note}`)) return;
     if (await api("/api/delete", { slug: r.slug })) location.hash = "";
   };
 }
 
+// Same steps as md_to_html / load_all in Python, for recipes saved from the website
+function inline(s) {
+  return esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\*(.+?)\*/g, "<em>$1</em>").replace(/`(.+?)`/g, "<code>$1</code>");
+}
+function mdToHtml(text) {
+  const out = []; let type = null;
+  for (const line of text.split("\n")) {
+    const s = line.trim(), ul = s.match(/^[-*]\s+(.*)/), ol = s.match(/^\d+\.\s+(.*)/);
+    const t = ul ? "ul" : (ol ? "ol" : null);
+    if (type && t !== type) { out.push(`</${type}>`); type = null; }
+    if (t) {
+      if (!type) { out.push(`<${t}>`); type = t; }
+      out.push(`<li>${inline((ul || ol)[1])}</li>`);
+    } else if (s.startsWith("#")) {
+      const lv = Math.min(s.length - s.replace(/^#+/, "").length, 6);
+      out.push(`<h${lv}>${inline(s.replace(/^#+/, "").trim())}</h${lv}>`);
+    } else if (s) out.push(`<p>${inline(s)}</p>`);
+  }
+  if (type) out.push(`</${type}>`);
+  return out.join("\n");
+}
+function toRecipe(slug, p) {
+  const title = p.title.split(/\s+/).filter(Boolean).join(" ") || "Untitled Recipe";
+  const cats = [...new Set(p.categories.map(c => c.replace(/[\[\],]/g, " ").split(/\s+/).filter(Boolean).join(" ")))].filter(c => c && c !== NOCAT);
+  const details = p.details.split("\n").map(l => l.trim()).filter(Boolean);
+  const kv = details.map(l => { const i = l.indexOf(":"); return i < 0 ? [l, ""] : [l.slice(0, i).trim(), l.slice(i + 1).trim()]; });
+  const img = Object.fromEntries(kv.filter(([k]) => ["image", "image credit", "image source"].includes(k)));
+  const body = p.body.trim();
+  return { slug, title, cats: cats.length ? cats : [NOCAT], rawCats: cats, details: details.join("\n"), body,
+    meta: kv.filter(([k, v]) => !HIDE.includes(k) && v).map(([k, v]) => [k, v.replace(/^\[|\]$/g, "")]),
+    image: img["image"] || "", imageCredit: img["image credit"] || "", imageSource: img["image source"] || "",
+    html: mdToHtml(body), search: (title + " " + cats.join(" ") + " " + body).toLowerCase(), edited: Date.now() / 1000 };
+}
+
 async function api(url, payload) {
+  const PW = "recipebook-password";
   try {
-    const resp = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const headers = { "Content-Type": "application/json" };
+    if (API) {
+      let pw = ""; try { pw = localStorage.getItem(PW) || ""; } catch (e) {}
+      pw = pw || prompt("Recipe book password") || "";
+      if (!pw) return null;
+      headers["X-Edit-Key"] = pw;
+    }
+    const resp = await fetch(API + url, { method: "POST", headers, body: JSON.stringify(payload) });
     const out = await resp.json();
+    if (resp.status === 401) { try { localStorage.removeItem(PW); } catch (e) {} throw new Error("wrong password"); }
     if (!resp.ok) throw new Error(out.error || resp.status);
-    R = out.recipes; refreshCats(); renderList();
+    if (API) try { localStorage.setItem(PW, headers["X-Edit-Key"]); } catch (e) {}
+
+    if (out.recipes) R = out.recipes;                                        // local app sends the full list back
+    else if (url === "/api/delete") R = R.filter(x => x.slug !== payload.slug);
+    else R = R.filter(x => x.slug !== out.slug).concat(toRecipe(out.slug, payload));
+    refreshCats(); renderList();
     return out;
   } catch (e) {
-    $("e-msg").textContent = "Couldn't save: " + e.message + ". Is app.py running?";
+    $("e-msg").textContent = "Couldn't save: " + e.message + (API ? "" : ". Is app.py running?");
     return null;
   }
 }
@@ -455,6 +518,7 @@ function route() {
 if (EDIT) $("newbtn").onclick = () => { location.hash = "new"; };
 else $("newbtn").remove();
 $("q").oninput = renderList;
+document.addEventListener("click", e => { if (!e.target.closest(".menu") && $("dropdown")) $("dropdown").hidden = true; });
 $("cat").onchange = e => { state.cat = e.target.value; save(); renderList(); };
 $("sort").onchange = e => { state.sort = e.target.value; save(); renderList(); };
 window.onhashchange = () => { renderList(); route(); document.querySelector(".main").scrollTo(0, 0); window.scrollTo(0, 0); };
