@@ -206,6 +206,13 @@ PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f7f4ef">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Recipes">
+<link rel="apple-touch-icon" href="images/icon-180.png">
+<link rel="icon" href="images/icon-180.png">
+<link rel="manifest" href="images/manifest.webmanifest">
 <title>__TITLE__</title>
 <style>
   :root {
@@ -275,7 +282,7 @@ PAGE = r"""<!DOCTYPE html>
   /* ---- editor ---- */
   .field { display: block; font-size: .7em; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); margin: 24px 0 8px; }
   .field small { text-transform: none; letter-spacing: 0; font-size: 1em; opacity: .8; }
-  .editor input[type=text], .editor textarea {
+  .editor input[type=text], .editor input[type=password], .editor textarea {
     width: 100%; font: .9em/1.55 var(--sans); color: var(--ink); background: var(--panel);
     border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; outline: none; -webkit-appearance: none; }
   .editor input[type=text]:focus, .editor textarea:focus { border-color: var(--accent); }
@@ -421,6 +428,7 @@ function renderEditor(slug) {
       <textarea id="e-details" rows="5"></textarea>
       <label class="field">Recipe <small>— ## section, ### subgroup, - ingredient, 1. step</small></label>
       <textarea id="e-body" rows="24"></textarea>
+      <input type="password" id="e-pw" placeholder="Recipe book password" hidden style="margin-top:24px">
       <div class="actions">
         <button class="btn primary" id="e-save">Save</button>
         <button class="btn" id="e-cancel">Cancel</button>
@@ -437,6 +445,7 @@ function renderEditor(slug) {
   $("e-body").value = r ? r.body : NEW_BODY;
   $("e-back").onclick = $("e-cancel").onclick = leave;
   if (!r) $("e-title").focus();
+  if (API && !savedPassword()) $("e-pw").hidden = false;
 
   $("e-save").onclick = async () => {
     const cats = [...document.querySelectorAll(".checks input:checked")].map(i => i.value)
@@ -449,9 +458,14 @@ function renderEditor(slug) {
     if (out) location.hash = out.slug;
   };
   if (r) $("e-del").onclick = async () => {
-    const note = API ? "(It can be recovered from GitHub history.)" : "(It's moved to recipes/.deleted, not erased.)";
-    if (!confirm(`Delete "${r.title}"? ${note}`)) return;
+    if ($("e-del").dataset.sure !== "1") {          // first click asks, second click deletes
+      $("e-del").dataset.sure = "1";
+      $("e-del").textContent = "Click again to delete";
+      return;
+    }
+    $("e-del").textContent = "Deleting…";
     if (await api("/api/delete", { slug: r.slug })) location.hash = "";
+    else $("e-del").textContent = "Delete";
   };
 }
 
@@ -490,19 +504,19 @@ function toRecipe(slug, p) {
 }
 
 let PASSWORD = "";   // asked once, then remembered (this page + this browser)
+function savedPassword() { let pw = PASSWORD; try { pw = pw || localStorage.getItem("recipebook-password") || ""; } catch (e) {} return pw; }
 async function api(url, payload) {
   const PW = "recipebook-password";
   try {
     const headers = { "Content-Type": "application/json" };
     if (API) {
-      let pw = PASSWORD; try { pw = pw || localStorage.getItem(PW) || ""; } catch (e) {}
-      pw = pw || prompt("Recipe book password") || "";
-      if (!pw) return null;
+      const pw = savedPassword() || $("e-pw").value.trim();
+      if (!pw) { $("e-pw").hidden = false; $("e-pw").focus(); $("e-msg").textContent = "Enter the recipe book password first."; return null; }
       headers["X-Edit-Key"] = pw;
     }
     const resp = await fetch(API + url, { method: "POST", headers, body: JSON.stringify(payload) });
     const out = await resp.json();
-    if (resp.status === 401) { PASSWORD = ""; try { localStorage.removeItem(PW); } catch (e) {} throw new Error("wrong password"); }
+    if (resp.status === 401) { PASSWORD = ""; try { localStorage.removeItem(PW); } catch (e) {} $("e-pw").value = ""; $("e-pw").hidden = false; throw new Error("wrong password"); }
     if (!resp.ok) throw new Error(out.error || resp.status);
     if (API) { PASSWORD = headers["X-Edit-Key"]; try { localStorage.setItem(PW, PASSWORD); } catch (e) {} }
 
